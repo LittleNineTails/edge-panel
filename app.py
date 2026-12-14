@@ -157,7 +157,7 @@ def nginx_cmd(*a):
     return subprocess.run([NGINX_BIN] + list(a), capture_output=True, text=True, timeout=60)
 
 
-def apply_target(t):
+def apply_target(t, reload=True):
     path = conf_path(t["slug"])
     new = target_conf(t)
     old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
@@ -171,12 +171,13 @@ def apply_target(t):
         else:
             open(path, "w", encoding="utf-8").write(old)
         return False, (test.stderr or test.stdout).strip()
-    if nginx_cmd("-s", "reload").returncode != 0:
-        return False, "nginx reload failed"
+    if reload:
+        if nginx_cmd("-s", "reload").returncode != 0:
+            return False, "nginx reload failed"
     return True, ""
 
 
-def drop_target(slug):
+def drop_target(slug, reload=True):
     path = conf_path(slug)
     if not os.path.exists(path):
         return True, ""
@@ -186,8 +187,17 @@ def drop_target(slug):
     if test.returncode != 0:
         open(path, "w", encoding="utf-8").write(old)
         return False, (test.stderr or test.stdout).strip()
-    nginx_cmd("-s", "reload")
+    if reload:
+        nginx_cmd("-s", "reload")
     return True, ""
+
+
+def reload_later(delay=0.6):
+    """reload nginx after the response is on the wire: a reload during a proxied POST can reset that connection."""
+    def _later():
+        time.sleep(delay)
+        nginx_cmd("-s", "reload")
+    threading.Thread(target=_later, daemon=True).start()
 
 
 # ---- pages -----------------------------------------------------------------------------------------------------------
@@ -549,7 +559,7 @@ class Handler(BaseHTTPRequestHandler):
                 '<div class=card><form method=post action="%s"><input type=hidden name=csrf value="%s">'
                 '<div class=row><div><label>名字</label><input name=name value="%s" placeholder="DSH"></div>'
                 '<div><label>设备端口（URL 路径）</label><input name=slug value="%s" placeholder="3443"%s></div>'
-                '<div><label>服务器端口（隧道映射）</label><input name=port type=number min=1 max=65535 value="%s" placeholder="13080"></div></div>'
+                '<div><label>服务器端口（留空=设备端口）</label><input name=port type=number min=1 max=65535 value="%s" placeholder="留空即可"></div></div>'
                 '<label>备注（可选）</label><input name=note value="%s">'
                 '<p class=muted>保存后 nginx 会 -t 校验并 reload，失败会回滚。</p>'
                 '<p><button class=primary>保存</button> <a href="%s">返回</a></p></form></div>'
@@ -625,7 +635,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             slug = old["slug"]
         try:
-            port = int(form.get("port") or 0)
+            port = int(form.get("port") or slug or 0)
             if not 1 <= port <= 65535:
                 raise ValueError
         except ValueError:
@@ -693,7 +703,8 @@ class Handler(BaseHTTPRequestHandler):
         keep, errors = set(), []
         for f in forwards:
             try:
-                port, remote = int(f["port"]), int(f["remote"])
+                port = int(f["port"])
+                remote = int(f.get("remote") or port)
             except Exception:
                 continue
             if not (1 <= port <= 65535 and 1 <= remote <= 65535):
@@ -710,16 +721,18 @@ class Handler(BaseHTTPRequestHandler):
                               (name, slug, remote, "", time.strftime("%Y-%m-%d %H:%M:%S")))
             with db() as c:
                 t = c.execute("SELECT * FROM targets WHERE slug=?", (slug,)).fetchone()
-            ok, out = apply_target(t)
+            ok, out = apply_target(t, reload=False)
             if not ok:
                 errors.append(out[:200])
         with db() as c:
             stale = [r for r in c.execute("SELECT * FROM targets").fetchall() if r["slug"] not in keep]
         for t in stale:
-            drop_target(t["slug"])
+            drop_target(t["slug"], reload=False)
             with db() as c:
                 c.execute("DELETE FROM targets WHERE id=?", (t["id"],))
         event(self.client_address[0], "sync", "%d targets" % len(keep))
+        if keep or stale:
+            reload_later()
         body = json.dumps({"ok": 1, "targets": len(keep), "errors": errors}).encode()
         self._send(body, 200, {"Content-Type": "application/json"})
 
