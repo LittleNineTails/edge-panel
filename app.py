@@ -596,8 +596,8 @@ class Handler(BaseHTTPRequestHandler):
         cur = t or {"name": "", "slug": "", "port": "", "note": ""}
         v = lambda k: html.escape(str(d.get(k, cur[k] if k in cur else "")))
         action = "%st/%d/edit" % (BASE, t["id"]) if t else BASE + "new"
-        body = ('<h1>%s</h1><p class=sub>名字是按钮上显示的；设备端口就是 URL 里的 /&lt;端口&gt;/；服务器端口是隧道在服务器'
-                '127.0.0.1 上开的那个。</p>'
+        body = ('<h1>%s</h1><p class=sub>名字是按钮上显示的；设备端口就是 MU300 上服务的端口，也是 URL 里的 /&lt;端口&gt;/。'
+                '服务器内部端口自动安排。</p>'
                 '<div class=card><form method=post action="%s"><input type=hidden name=csrf value="%s">'
                 '<div class=row><div><label>名字</label><input name=name value="%s" placeholder="DSH"></div>'
                 '<div><label>设备端口（URL 路径）</label><input name=slug value="%s" placeholder="3443"%s></div>'
@@ -606,7 +606,7 @@ class Handler(BaseHTTPRequestHandler):
                 '<p class=muted>保存后 nginx 会 -t 校验并 reload，失败会回滚。</p>'
                 '<p><button class=primary>保存</button> <a href="%s">返回</a></p></form></div>'
                 % ("编辑入口" if t else "添加入口", action, s["csrf"], v("name"), v("slug"),
-                   " readonly" if t else "", v("port"), v("note"), BASE))
+                   " readonly" if t else "", v("note"), BASE))
         self._send(page("入口", body, s, "", err))
 
     def target_new(self, method, flash, err):
