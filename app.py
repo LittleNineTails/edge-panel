@@ -561,14 +561,14 @@ class Handler(BaseHTTPRequestHandler):
             state = "" if t["enabled"] else '<span class="muted">（已停用）</span>'
             open_btn = ('<a class="open" href="%s">打开</a>' % url) if t["enabled"] else ""
             tiles.append(
-                '<div class="tile"><b>%s</b>%s<div class="p">/%s/ → 127.0.0.1:%d</div>%s'
+                '<div class="tile"><b>%s</b>%s<div class="p">/%s/ → MU300 的 %s 端口</div>%s'
                 '<div style="display:flex;gap:6px;margin-top:auto">'
                 '<form method=post action="%st/%d/toggle"><input type=hidden name=csrf value="%s">'
                 '<button>%s</button></form>'
                 '<form method=post action="%st/%d/delete" onsubmit="return confirm(\'删除 %s？\')">'
                 '<input type=hidden name=csrf value="%s"><button class=danger>删除</button></form>'
                 '<a href="%st/%d/edit" style="margin-left:auto"><button>编辑</button></a></div></div>'
-                % (html.escape(t["name"]), state, html.escape(t["slug"]), t["port"], open_btn,
+                % (html.escape(t["name"]), state, html.escape(t["slug"]), html.escape(t["slug"]), open_btn,
                    BASE, t["id"], s["csrf"], "停用" if t["enabled"] else "启用",
                    BASE, t["id"], html.escape(t["name"]), s["csrf"],
                    BASE, t["id"]))
@@ -601,7 +601,7 @@ class Handler(BaseHTTPRequestHandler):
                 '<div class=card><form method=post action="%s"><input type=hidden name=csrf value="%s">'
                 '<div class=row><div><label>名字</label><input name=name value="%s" placeholder="DSH"></div>'
                 '<div><label>设备端口（URL 路径）</label><input name=slug value="%s" placeholder="3443"%s></div>'
-                '<div><label>服务器端口（留空=设备端口）</label><input name=port type=number min=1 max=65535 value="%s" placeholder="留空即可"></div></div>'
+                '</div><input type=hidden name=port value="">'
                 '<label>备注（可选）</label><input name=note value="%s">'
                 '<p class=muted>保存后 nginx 会 -t 校验并 reload，失败会回滚。</p>'
                 '<p><button class=primary>保存</button> <a href="%s">返回</a></p></form></div>'
@@ -741,48 +741,17 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
         except Exception:
             return self._send(b'{"ok":0,"error":"bad json"}', 400, {"Content-Type": "application/json"})
-        forwards = data.get("forwards") or []
         device = (str(data.get("device") or "mu300")).strip()[:40] or "mu300"
-        keep, errors, ports = set(), [], []
-        for f in forwards:
-            try:
-                port = int(f["port"])
-                remote = int(f.get("remote") or ((10000 + port) if (10000 + port) <= 65535 else port))
-            except Exception:
-                continue
-            if not (1 <= port <= 65535 and 1 <= remote <= 65535):
-                continue
-            slug = str(port)
-            keep.add(slug)
-            ports.append(remote)
-            name = (str(f.get("name") or "")).strip() or ("端口 %d" % port)
-            with db() as c:
-                row = c.execute("SELECT * FROM targets WHERE slug=?", (slug,)).fetchone()
-                if row:
-                    c.execute("UPDATE targets SET name=?, port=?, enabled=1 WHERE id=?", (name, remote, row["id"]))
-                else:
-                    c.execute("INSERT INTO targets(name,slug,port,note,enabled,created) VALUES(?,?,?,?,1,?)",
-                              (name, slug, remote, "", time.strftime("%Y-%m-%d %H:%M:%S")))
-            with db() as c:
-                t = c.execute("SELECT * FROM targets WHERE slug=?", (slug,)).fetchone()
-            ok, out = apply_target(t, reload=False)
-            if not ok:
-                errors.append(out[:200])
         with db() as c:
-            stale = [r for r in c.execute("SELECT * FROM targets").fetchall() if r["slug"] not in keep]
-        for t in stale:
-            drop_target(t["slug"], reload=False)
-            with db() as c:
-                c.execute("DELETE FROM targets WHERE id=?", (t["id"],))
+            rows = c.execute("SELECT * FROM targets ORDER BY id").fetchall()
+        fwd = [{"port": int(r["slug"]), "remote": int(r["port"]), "name": r["name"]} for r in rows]
         pubkey = (data.get("pubkey") or "").strip()
         if pubkey:
-            write_device_key(device, pubkey, ports)
+            write_device_key(device, pubkey, [x["remote"] for x in fwd])
         host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(":")[0]
-        event(self.client_address[0], "sync", "%s: %d targets" % (device, len(keep)))
-        if keep or stale:
-            reload_later()
-        body = json.dumps({"ok": 1, "targets": len(keep), "errors": errors,
-                           "ssh_host": host, "ssh_port": 22, "ssh_user": tunnel_user()},
+        event(self.client_address[0], "sync", "%s: %d ports" % (device, len(fwd)))
+        body = json.dumps({"ok": 1, "targets": len(fwd),
+                           "ssh_host": host, "ssh_port": 22, "ssh_user": tunnel_user(), "forwards": fwd},
                           separators=(",", ":")).encode()
         self._send(body, 200, {"Content-Type": "application/json"})
 
