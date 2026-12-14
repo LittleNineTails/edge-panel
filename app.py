@@ -520,19 +520,23 @@ class Handler(BaseHTTPRequestHandler):
                    BASE, t["id"], s["csrf"], "停用" if t["enabled"] else "启用",
                    BASE, t["id"], html.escape(t["name"]), s["csrf"],
                    BASE, t["id"]))
+        grid = ('<div class="grid">%s</div>' % "".join(tiles) if tiles
+                else '<div class="card muted">还没有入口。点下面“添加入口”，把隧道映射出来的端口填进来。</div>')
+        new_btn = ('<p style="margin-top:18px"><a href="%snew"><button class=primary>＋ 添加入口</button></a></p>'
+                   % BASE)
+        host = html.escape(self.headers.get("Host") or "")
+        sync_block = ('<details style="margin-top:16px"><summary style="cursor:pointer">设备同步（MU300）</summary>'
+                      '<div class=card style="margin-top:10px">'
+                      '<p class=muted>在设备的「服务 → SSH 隧道」里填这两项，点“保存并同步”，入口会自动出现/更新；'
+                      '设备上删掉的转发也会在这里消失。</p>'
+                      '<div class=mono>同步地址：https://%s</div>'
+                      '<div class=mono>同步密钥：%s</div>'
+                      '<form method=post action="%stoken/rotate" style="margin-top:10px">'
+                      '<input type=hidden name=csrf value="%s">'
+                      '<button>重置同步密钥</button></form></div></details>'
+                      % (host, html.escape(sync_token()), BASE, s["csrf"]))
         body = ('<h1>设备服务</h1><p class=sub>点一个按钮就进入对应的服务。每个入口都走同一个登录。</p>'
-                + ('<div class="grid">%s</div>' % "".join(tiles) if tiles else
-                   '<div class="card muted">还没有入口。点下面“添加入口”，把隧道映射出来的端口填进来（例如 DSH 的 13080）。</div>')
-                + '<p style="margin-top:18px"><a href="%snew"><button class=primary>＋ 添加入口</button></a></p>'
-                + '<details style="margin-top:16px"><summary style="cursor:pointer">设备同步（MU300）</summary>'
-                + '<div class=card style="margin-top:10px">'
-                + '<p class=muted>在设备的「服务 → SSH 隧道」里填这两项，点“保存并同步”，下面的入口会自动出现/更新；'
-                + '设备删除的转发也会在这里消失。</p>'
-                + '<div class=mono>同步地址：https://%s</div>'
-                + '<div class=mono>同步密钥：%s</div>'
-                + '<form method=post action="%stoken/rotate" style="margin-top:10px">'
-                + '<input type=hidden name=csrf value="%s"><button>重置同步密钥</button></form></div></details>'
-                % (BASE, html.escape(self.headers.get("Host") or ""), html.escape(sync_token()), BASE, s["csrf"]))
+                + grid + new_btn + sync_block)
         self._send(page("设备服务", body, s, flash, err))
 
     def target_form(self, t, data, err, s):
@@ -540,8 +544,8 @@ class Handler(BaseHTTPRequestHandler):
         cur = t or {"name": "", "slug": "", "port": "", "note": ""}
         v = lambda k: html.escape(str(d.get(k, cur[k] if k in cur else "")))
         action = "%st/%d/edit" % (BASE, t["id"]) if t else BASE + "new"
-        body = ('<h1>%s</h1><p class=sub>名字是按钮上显示的；地址段是 URL 里的 /t/&lt;地址段&gt;/；端口是服务器'
-                '127.0.0.1 上那个（隧道“服务器端口”）。</p>'
+        body = ('<h1>%s</h1><p class=sub>名字是按钮上显示的；设备端口就是 URL 里的 /&lt;端口&gt;/；服务器端口是隧道在服务器'
+                '127.0.0.1 上开的那个。</p>'
                 '<div class=card><form method=post action="%s"><input type=hidden name=csrf value="%s">'
                 '<div class=row><div><label>名字</label><input name=name value="%s" placeholder="DSH"></div>'
                 '<div><label>设备端口（URL 路径）</label><input name=slug value="%s" placeholder="3443"%s></div>'
