@@ -1,41 +1,56 @@
 # edge-panel
 
-服务器侧的小面板：管理 nginx 反向代理条目和它们的 Basic Auth 账号，看每个条目最近的请求和 401。
-单文件 Python（只用标准库），跑在 `127.0.0.1:9099`，由 nginx 以 `https://<域名>/panel/` 对外提供。
+服务器侧的一个页面、一个端口：登录之后，把**设备上要访问的服务**列成一排按钮（DSH、路由面板、任意 web 服务），
+点哪个就进哪个，入口随时加减；所有入口共用同一个登录。单文件 Python，只用标准库。
 
 ```
-浏览器 ──► nginx :443  /panel/ ──► 127.0.0.1:9099 (edge-panel, 自己的登录)
-                                   │
-                                   ├─ 写 /www/server/panel/vhost/nginx/<站点>.conf
-                                   ├─ 生成 /var/lib/edge-panel/htpasswd/<站点>.htpasswd（bcrypt）
-                                   └─ nginx -t 通过后 reload；失败自动回滚
+浏览器 ──► https://服务器:9443/            nginx（TLS，一个端口）
+                                     │
+                                     ├── /            → edge-panel 页面（登录、入口列表）
+                                     ├── /_edge_auth  → 登录校验（nginx auth_request）
+                                     └── /t/dsh/      → 127.0.0.1:13080（隧道另一端 = 设备 3080）
+                                         /t/panel/    → 127.0.0.1:13081（设备 192.168.78.1:80）
 ```
 
-## 功能
+- **一个端口**：nginx 只开 9443（或你选的端口），其余服务都挂在 `/t/<地址段>/` 下面；
+- **一个登录**：每个 `/t/` 请求先由 nginx 的 `auth_request` 问面板 `/_auth`，没有会话就 401；
+- **入口可增删**：页面上的「＋ 添加入口」/「删除」，面板写/删
+  `/www/server/portal-targets/<地址段>.conf`，`nginx -t` 通过后 reload，失败回滚；
+- **密码管理**：首次打开是「首次设置」（没有默认密码），之后在「登录密码」页改。
 
-- **站点**：名称、监听端口、HTTPS（复用服务器现有证书）、`server_name`、上游（只允许 `127.0.0.1:端口`）、
-  Basic Auth 开关、IP 白名单（CIDR）。保存前检查端口占用、`nginx -t`，失败回滚。
-- **账号**：每个站点独立的用户表，bcrypt（`htpasswd -nB`）写入 htpasswd，增删、改密即时生效。
-- **观测**：每个站点最近 200 条请求、401/403 计数、失败最多的 IP；面板自身的事件（登录、改密、站点变更）。
-- **开关**：站点可停用（移走 conf 并 reload，备份留在 `backups/`）。
-- **自身安全**：只监听回环；管理员密码用 scrypt（`hashlib.scrypt`）存库；登录限速 5 次/分钟；
-  Session Cookie `HttpOnly; SameSite=Strict; Secure`；所有写操作校验 CSRF；输出全部 HTML 转义。
+## 入口是什么
 
-## 安装 / 运行
+一个入口 = 名字 + 地址段 + 服务器端口：
+
+| 字段 | 例子 | 说明 |
+|---|---|---|
+| 名字 | `DSH` | 按钮上显示的文字 |
+| 地址段 | `dsh` | URL 里的 `/t/dsh/`，只能小写字母、数字、`-` |
+| 服务器端口 | `13080` | 服务器 `127.0.0.1` 上的端口，也就是反向隧道映射出来的那个 |
+
+服务器端口来自设备侧的 `mu300-tunnel`：设备把本机 3080（DSH）映射成服务器的 13080，把 192.168.78.1:80
+映射成 13081，面板里就加两个入口：`dsh` → 13080、`panel` → 13081。
+
+> 路径前缀 `/t/dsh/` 会原样转发给后端，所以后端最好支持“挂在子路径下”。DSH 用
+> `--public-url https://服务器:9443/t/dsh/ --trusted-host 服务器:9443` 就能工作；不支持的旧程序可能需要
+> 单独的端口（那就不是“一个端口”了）。
+
+## 安装
 
 ```sh
-sudo install -d -m 700 /opt/edge-panel /var/lib/edge-panel
+sudo install -d -m 700 /opt/edge-panel /var/lib/edge-panel /www/server/portal-targets
 sudo install -m 755 app.py /opt/edge-panel/app.py
 
 sudo tee /etc/systemd/system/edge-panel.service >/dev/null <<'EOF'
 [Unit]
-Description=edge-panel - nginx reverse proxy panel
+Description=edge-panel - one page for the device services
 After=network.target nginx.service
 
 [Service]
 Type=simple
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/bin/python3 /opt/edge-panel/app.py --host 127.0.0.1 --port 9099 --base /panel/ --data /var/lib/edge-panel
+ExecStart=/usr/bin/python3 /opt/edge-panel/app.py --host 127.0.0.1 --port 9099 --base / \
+  --data /var/lib/edge-panel --target-dir /www/server/portal-targets --nginx nginx
 Restart=always
 RestartSec=2
 
@@ -45,58 +60,65 @@ EOF
 sudo systemctl daemon-reload && sudo systemctl enable --now edge-panel
 ```
 
-**没有默认密码。** 第一次打开面板时，任何路径都会跳到 `/panel/setup`，只有在浏览器里设定管理员密码之后才能进入；
-设完之后 `/setup` 自动失效，登录页才出现。也可以不经过网页，直接从命令行设：
-
-```sh
-printf '%s\n' '你的强密码' | python3 /opt/edge-panel/app.py --set-password --data /var/lib/edge-panel
-```
-
-nginx 里把 `/panel/` 交给它（`auth_basic off`，因为它有自己的登录）：
+nginx 那边一个 server 块（证书换成你自己的）：
 
 ```nginx
-location = /panel { return 301 /panel/; }
-location ^~ /panel/ {
-    auth_basic off;
-    proxy_pass http://127.0.0.1:9099;
-    proxy_set_header Host              $host;
-    proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+server {
+    listen 9443 ssl;
+    http2 on;
+    server_name _;
+    ssl_certificate     /path/fullchain.pem;
+    ssl_certificate_key /path/privkey.pem;
+    error_page 497 =301 https://$host:9443$request_uri;
+
+    location = /_edge_auth {
+        internal;
+        proxy_pass http://127.0.0.1:9099/_auth;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header Cookie $http_cookie;
+    }
+
+    include /www/server/portal-targets/*.conf;     # 面板写的入口
+
+    location / {
+        proxy_pass http://127.0.0.1:9099;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
 }
 ```
 
-`proxy_pass` **不要**带结尾斜杠，否则应用收到的路径里没有 `/panel/` 前缀。
+`proxy_pass` 不要带结尾斜杠（否则面板收到的路径没有前缀）。
 
 ## 参数
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--host` / `--port` | `127.0.0.1` / `9099` | 监听地址 |
-| `--base` | `/` | 对外路径前缀（`/panel/`） |
-| `--data` | `/var/lib/edge-panel` | SQLite、htpasswd、备份、初始密码 |
-| `--vhost-dir` | `/etc/nginx/conf.d` | 生成的站点文件写到这里（nginx 的 `include` 目录；宝塔是 `/www/server/panel/vhost/nginx`） |
-| `--log-dir` | `/var/log/nginx` | 站点访问日志，面板只读（宝塔是 `/www/wwwlogs`） |
-| `--cert` / `--key` | 空 | HTTPS 站点的默认证书；不配就只能在站点里用 HTTP |
-| `--nginx` | `nginx` | 可执行文件路径（测试时可用 `/bin/true`） |
-| `--set-password` | — | 从 stdin 读新管理员密码后退出 |
+| `--host` / `--port` | `127.0.0.1` / `9099` | 只监听回环，公网走 nginx |
+| `--base` | `/` | 面板自己的路径前缀 |
+| `--data` | `/var/lib/edge-panel` | SQLite、初始密码状态 |
+| `--target-dir` | `/www/server/portal-targets` | 每个入口一个 nginx location 文件 |
+| `--nginx` | `nginx` | 可执行文件（测试可传 `/bin/true`） |
+| `--set-password` | — | 从 stdin 读密码后退出（无网页时的兜底） |
 
-## 数据与备份
+## 安全
+
+- 面板只监听 `127.0.0.1`；公网只有 nginx 的 9443，TLS 由 nginx 终止；
+- 管理员密码 scrypt 存库，首次使用必须在网页里设（没有默认值）；登录限速 5 次/分钟；
+- 所有 `/t/` 路径都要通过 `auth_request`，没登录直接 401，不会漏出后端；
+- 会话 Cookie：`HttpOnly; SameSite=Lax; Secure`（HTTPS 下）；
+- 新增/删除入口都校验 CSRF，写 nginx 前先 `nginx -t`，失败回滚。
+
+## 数据
 
 ```
-/var/lib/edge-panel/
-├── panel.db                站点、用户、事件
-├── htpasswd/<站点>.htpasswd
-└── backups/                被替换/删除的 vhost 备份
+/var/lib/edge-panel/panel.db    入口、事件、密码
+/www/server/portal-targets/*.conf   每个入口的 nginx location（面板生成）
 ```
 
-备份就是打包这个目录。面板重启后内存里的 session 会失效，需要重新登录（这是有意的）。
-
-## 限制
-
-- 只管理**由面板创建**的站点；手工写的 vhost（比如已有的 443 域名站点）不会被列出，也不会被改动。
-- 生成的配置用 `$connection_upgrade`（WebSocket），要求 nginx 的 `http {}` 里已有该 `map`（宝塔默认有）。
-- 端口占用检查基于本机 bind 测试：绑在具体 IP 上的服务也能检测到，但防火墙/安全组仍需自己在云控制台放行。
-- 面板以 root 运行（要写 vhost、reload nginx）。它只监听回环，公网入口是 nginx 的 `/panel/`。
-- 首次设置页在密码设定前是公开的（这是“初次使用直接提示设置密码”的代价）：装好后请立刻打开设好，
-  或者先用 `--set-password` 设完再对外开放。
+备份打包这两处即可。面板重启后内存里的会话失效，需要重新登录。

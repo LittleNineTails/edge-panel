@@ -2,8 +2,7 @@
 # Install edge-panel on this host: /opt/edge-panel/app.py, a systemd unit, and the data directory.
 #
 #   sudo sh install.sh                       # nginx from the distribution: /etc/nginx/conf.d, /var/log/nginx
-#   sudo sh install.sh --vhost-dir /www/server/panel/vhost/nginx --log-dir /www/wwwlogs \
-#        --cert /path/fullchain.pem --key /path/privkey.pem     # e.g. a BT panel host
+#   sudo sh install.sh --target-dir /www/server/portal-targets     # where the per-target nginx files go
 #
 # It does not touch nginx's configuration: add the /panel/ location (see README) yourself.
 set -eu
@@ -13,8 +12,7 @@ DATA=/var/lib/edge-panel
 BASE=/panel/
 PORT=9099
 HOST=127.0.0.1
-VHOST=/etc/nginx/conf.d
-LOG=/var/log/nginx
+TARGETS=/etc/nginx/portal-targets
 CERT=
 KEY=
 NGINX=nginx
@@ -26,9 +24,8 @@ while [ $# -gt 0 ]; do
         --base) BASE=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
         --host) HOST=$2; shift 2 ;;
-        --vhost-dir) VHOST=$2; shift 2 ;;
-        --log-dir) LOG=$2; shift 2 ;;
-        --cert) CERT=$2; shift 2 ;;
+        --target-dir) TARGETS=$2; shift 2 ;;
+                --cert) CERT=$2; shift 2 ;;
         --key) KEY=$2; shift 2 ;;
         --nginx) NGINX=$2; shift 2 ;;
         -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -43,7 +40,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 install -d -m 700 "$PREFIX" "$DATA"
 install -m 755 "$HERE/app.py" "$PREFIX/app.py"
 
-ARGS="--host $HOST --port $PORT --base $BASE --data $DATA --vhost-dir $VHOST --log-dir $LOG --nginx $NGINX"
+ARGS="--host $HOST --port $PORT --base $BASE --data $DATA --target-dir $TARGETS --nginx $NGINX"
 [ -z "$CERT" ] || ARGS="$ARGS --cert $CERT"
 [ -z "$KEY" ] || ARGS="$ARGS --key $KEY"
 
