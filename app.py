@@ -16,6 +16,7 @@ import hmac
 import html
 import http.cookies
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -121,15 +122,15 @@ def admin_verify(pw, stored):
 
 
 # ---- nginx target locations ------------------------------------------------------------------------------------------
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+SLUG_RE = re.compile(r"^[0-9]{1,5}$")
 
 
 def target_conf(t):
     slug = t["slug"]
     port = t["port"]
     return """# edge-panel target %(slug)s -> 127.0.0.1:%(port)d (managed; do not edit)
-location = /t/%(slug)s { return 301 /t/%(slug)s/; }
-location ^~ /t/%(slug)s/ {
+location = /%(slug)s { return 301 /%(slug)s/; }
+location ^~ /%(slug)s/ {
     auth_request /_edge_auth;
     proxy_pass http://127.0.0.1:%(port)d/;
     proxy_http_version 1.1;
@@ -137,7 +138,7 @@ location ^~ /t/%(slug)s/ {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header X-Forwarded-Prefix /t/%(slug)s;
+    proxy_set_header X-Forwarded-Prefix /%(slug)s;
     proxy_set_header Upgrade           $http_upgrade;
     proxy_set_header Connection        $connection_upgrade;
     proxy_buffering off;
@@ -264,6 +265,13 @@ def needs_setup():
     return not setting("admin_hash")
 
 
+def sync_token():
+    tok = setting("sync_token")
+    if not tok:
+        tok = setting("sync_token", secrets.token_urlsafe(24))
+    return tok
+
+
 def setup_token():
     return setting("setup_token") or setting("setup_token", secrets.token_urlsafe(24))
 
@@ -381,6 +389,8 @@ class Handler(BaseHTTPRequestHandler):
         rel = self._rel()
         if rel is None:
             return self._send(b"not found", 404)
+        if rel == "api/sync" and method == "POST":
+            return self.api_sync()
         if rel == "_auth":
             s = get_session(self)
             return self._send(b"", 204 if s else 401)
@@ -396,6 +406,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.setup_view(method)
         if rel == "logout" and method == "POST":
             return self.logout()
+        if rel == "token/rotate" and method == "POST":
+            return self.rotate_token()
         if rel == "settings":
             return self.settings(method, flash, err)
         if rel == "events":
@@ -474,6 +486,16 @@ class Handler(BaseHTTPRequestHandler):
             drop_session(self)
         self._send(b"", 303, {"Location": BASE + "login"})
 
+    def rotate_token(self):
+        s = self._need()
+        if not s:
+            return
+        if not self._csrf(s, self._form()):
+            return self._send(b"bad csrf", 400)
+        setting("sync_token", secrets.token_urlsafe(24))
+        event(self.client_address[0], "token-rotate")
+        self._redirect("", flash="同步密钥已重置")
+
     # -- landing -----------------------------------------------------------------------------------------------------
     def index(self, flash, err):
         s = self._need()
@@ -483,18 +505,18 @@ class Handler(BaseHTTPRequestHandler):
             targets = c.execute("SELECT * FROM targets ORDER BY id").fetchall()
         tiles = []
         for t in targets:
-            url = "%st/%s/" % (BASE, t["slug"])
+            url = "%s%s/" % (BASE, t["slug"])
             state = "" if t["enabled"] else '<span class="muted">（已停用）</span>'
             open_btn = ('<a class="open" href="%s">打开</a>' % url) if t["enabled"] else ""
             tiles.append(
-                '<div class="tile"><b>%s</b>%s<div class="p">127.0.0.1:%d → /t/%s/</div>%s'
+                '<div class="tile"><b>%s</b>%s<div class="p">/%s/ → 127.0.0.1:%d</div>%s'
                 '<div style="display:flex;gap:6px;margin-top:auto">'
                 '<form method=post action="%st/%d/toggle"><input type=hidden name=csrf value="%s">'
                 '<button>%s</button></form>'
                 '<form method=post action="%st/%d/delete" onsubmit="return confirm(\'删除 %s？\')">'
                 '<input type=hidden name=csrf value="%s"><button class=danger>删除</button></form>'
                 '<a href="%st/%d/edit" style="margin-left:auto"><button>编辑</button></a></div></div>'
-                % (html.escape(t["name"]), state, t["port"], html.escape(t["slug"]), open_btn,
+                % (html.escape(t["name"]), state, html.escape(t["slug"]), t["port"], open_btn,
                    BASE, t["id"], s["csrf"], "停用" if t["enabled"] else "启用",
                    BASE, t["id"], html.escape(t["name"]), s["csrf"],
                    BASE, t["id"]))
@@ -502,7 +524,15 @@ class Handler(BaseHTTPRequestHandler):
                 + ('<div class="grid">%s</div>' % "".join(tiles) if tiles else
                    '<div class="card muted">还没有入口。点下面“添加入口”，把隧道映射出来的端口填进来（例如 DSH 的 13080）。</div>')
                 + '<p style="margin-top:18px"><a href="%snew"><button class=primary>＋ 添加入口</button></a></p>'
-                % BASE)
+                + '<details style="margin-top:16px"><summary style="cursor:pointer">设备同步（MU300）</summary>'
+                + '<div class=card style="margin-top:10px">'
+                + '<p class=muted>在设备的「服务 → SSH 隧道」里填这两项，点“保存并同步”，下面的入口会自动出现/更新；'
+                + '设备删除的转发也会在这里消失。</p>'
+                + '<div class=mono>同步地址：https://%s</div>'
+                + '<div class=mono>同步密钥：%s</div>'
+                + '<form method=post action="%stoken/rotate" style="margin-top:10px">'
+                + '<input type=hidden name=csrf value="%s"><button>重置同步密钥</button></form></div></details>'
+                % (BASE, html.escape(self.headers.get("Host") or ""), html.escape(sync_token()), BASE, s["csrf"]))
         self._send(page("设备服务", body, s, flash, err))
 
     def target_form(self, t, data, err, s):
@@ -514,8 +544,8 @@ class Handler(BaseHTTPRequestHandler):
                 '127.0.0.1 上那个（隧道“服务器端口”）。</p>'
                 '<div class=card><form method=post action="%s"><input type=hidden name=csrf value="%s">'
                 '<div class=row><div><label>名字</label><input name=name value="%s" placeholder="DSH"></div>'
-                '<div><label>地址段（a-z 0-9 -）</label><input name=slug value="%s" placeholder="dsh"%s></div>'
-                '<div><label>服务器端口</label><input name=port type=number min=1 max=65535 value="%s" placeholder="13080"></div></div>'
+                '<div><label>设备端口（URL 路径）</label><input name=slug value="%s" placeholder="3443"%s></div>'
+                '<div><label>服务器端口（隧道映射）</label><input name=port type=number min=1 max=65535 value="%s" placeholder="13080"></div></div>'
                 '<label>备注（可选）</label><input name=note value="%s">'
                 '<p class=muted>保存后 nginx 会 -t 校验并 reload，失败会回滚。</p>'
                 '<p><button class=primary>保存</button> <a href="%s">返回</a></p></form></div>'
@@ -583,11 +613,11 @@ class Handler(BaseHTTPRequestHandler):
         slug = (form.get("slug") or "").strip().lower()
         if old is None:
             if not SLUG_RE.match(slug):
-                errors.append("地址段只能是小写字母、数字和 -（1-32）")
+                errors.append("设备端口必须是 1-65535 的数字")
             else:
                 with db() as c:
                     if c.execute("SELECT 1 FROM targets WHERE slug=?", (slug,)).fetchone():
-                        errors.append("地址段已被占用")
+                        errors.append("这个设备端口已经有入口了")
         else:
             slug = old["slug"]
         try:
@@ -645,6 +675,50 @@ class Handler(BaseHTTPRequestHandler):
         event(self.client_address[0], "target-toggle", "%s=%s" % (t["slug"], new))
         self._redirect("", flash="已切换")
 
+    def api_sync(self):
+        auth = self.headers.get("Authorization", "")
+        want = setting("sync_token")
+        if not want or not auth.startswith("Bearer ") or not hmac.compare_digest(auth[7:], want):
+            return self._send(b'{"ok":0,"error":"bad token"}', 401, {"Content-Type": "application/json"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            data = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+        except Exception:
+            return self._send(b'{"ok":0,"error":"bad json"}', 400, {"Content-Type": "application/json"})
+        forwards = data.get("forwards") or []
+        keep, errors = set(), []
+        for f in forwards:
+            try:
+                port, remote = int(f["port"]), int(f["remote"])
+            except Exception:
+                continue
+            if not (1 <= port <= 65535 and 1 <= remote <= 65535):
+                continue
+            slug = str(port)
+            keep.add(slug)
+            name = (str(f.get("name") or "")).strip() or ("端口 %d" % port)
+            with db() as c:
+                row = c.execute("SELECT * FROM targets WHERE slug=?", (slug,)).fetchone()
+                if row:
+                    c.execute("UPDATE targets SET name=?, port=?, enabled=1 WHERE id=?", (name, remote, row["id"]))
+                else:
+                    c.execute("INSERT INTO targets(name,slug,port,note,enabled,created) VALUES(?,?,?,?,1,?)",
+                              (name, slug, remote, "", time.strftime("%Y-%m-%d %H:%M:%S")))
+            with db() as c:
+                t = c.execute("SELECT * FROM targets WHERE slug=?", (slug,)).fetchone()
+            ok, out = apply_target(t)
+            if not ok:
+                errors.append(out[:200])
+        with db() as c:
+            stale = [r for r in c.execute("SELECT * FROM targets").fetchall() if r["slug"] not in keep]
+        for t in stale:
+            drop_target(t["slug"])
+            with db() as c:
+                c.execute("DELETE FROM targets WHERE id=?", (t["id"],))
+        event(self.client_address[0], "sync", "%d targets" % len(keep))
+        body = json.dumps({"ok": 1, "targets": len(keep), "errors": errors}).encode()
+        self._send(body, 200, {"Content-Type": "application/json"})
+
     # -- settings/events ---------------------------------------------------------------------------------------------
     def settings(self, method, flash, err):
         s = self._need()
@@ -686,6 +760,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     load_args()
     init_db()
+    sync_token()
     if ARGS.set_password:
         pw = sys.stdin.readline().strip()
         if len(pw) < 10:
