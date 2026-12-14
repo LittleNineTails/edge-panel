@@ -677,7 +677,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             slug = old["slug"]
         try:
-            port = int(form.get("port") or slug or 0)
+            port = int(form.get("port") or ((10000 + int(slug)) if slug and (10000 + int(slug)) <= 65535 else slug) or 0)
             if not 1 <= port <= 65535:
                 raise ValueError
         except ValueError:
@@ -747,7 +747,7 @@ class Handler(BaseHTTPRequestHandler):
         for f in forwards:
             try:
                 port = int(f["port"])
-                remote = int(f.get("remote") or port)
+                remote = int(f.get("remote") or ((10000 + port) if (10000 + port) <= 65535 else port))
             except Exception:
                 continue
             if not (1 <= port <= 65535 and 1 <= remote <= 65535):
