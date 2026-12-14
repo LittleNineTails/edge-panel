@@ -18,6 +18,7 @@ import http.cookies
 import ipaddress
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -273,6 +274,47 @@ def setup_page(token, err=""):
 
 def needs_setup():
     return not setting("admin_hash")
+
+
+def tunnel_user():
+    return setting("tunnel_user") or setting("tunnel_user", "u30tun")
+
+
+def ensure_tunnel_user():
+    u = tunnel_user()
+    try:
+        pwd.getpwnam(u)
+    except KeyError:
+        subprocess.run(["useradd", "-r", "-m", "-d", "/var/lib/" + u, "-s", "/usr/sbin/nologin",
+                        "-c", "edge-panel tunnel", u], capture_output=True)
+    return pwd.getpwnam(u)
+
+
+def write_device_key(device, pubkey, ports):
+    """one authorized_keys line per device, rewritten on every sync; only the loopback ports it forwards"""
+    try:
+        pw = ensure_tunnel_user()
+    except KeyError:
+        return False
+    d = os.path.join(pw.pw_dir, ".ssh")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chown(d, pw.pw_uid, pw.pw_gid)
+    ak = os.path.join(d, "authorized_keys")
+    keep = []
+    if os.path.exists(ak):
+        with open(ak, encoding="utf-8") as f:
+            keep = [l for l in f.read().splitlines() if ("edge-panel:%s" % device) not in l]
+    opts = "restrict,port-forwarding," + ",".join('permitlisten="127.0.0.1:%d"' % p for p in sorted(ports))
+    parts = pubkey.split()
+    key = " ".join(parts[:2]) if len(parts) >= 2 else pubkey.strip()
+    keep.append("%s %s edge-panel:%s" % (opts, key, device))
+    tmp = ak + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(keep) + "\n")
+    os.chmod(tmp, 0o600)
+    os.chown(tmp, pw.pw_uid, pw.pw_gid)
+    os.replace(tmp, ak)
+    return True
 
 
 def sync_token():
@@ -700,7 +742,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send(b'{"ok":0,"error":"bad json"}', 400, {"Content-Type": "application/json"})
         forwards = data.get("forwards") or []
-        keep, errors = set(), []
+        device = (str(data.get("device") or "mu300")).strip()[:40] or "mu300"
+        keep, errors, ports = set(), [], []
         for f in forwards:
             try:
                 port = int(f["port"])
@@ -711,6 +754,7 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             slug = str(port)
             keep.add(slug)
+            ports.append(remote)
             name = (str(f.get("name") or "")).strip() or ("端口 %d" % port)
             with db() as c:
                 row = c.execute("SELECT * FROM targets WHERE slug=?", (slug,)).fetchone()
@@ -730,10 +774,16 @@ class Handler(BaseHTTPRequestHandler):
             drop_target(t["slug"], reload=False)
             with db() as c:
                 c.execute("DELETE FROM targets WHERE id=?", (t["id"],))
-        event(self.client_address[0], "sync", "%d targets" % len(keep))
+        pubkey = (data.get("pubkey") or "").strip()
+        if pubkey:
+            write_device_key(device, pubkey, ports)
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(":")[0]
+        event(self.client_address[0], "sync", "%s: %d targets" % (device, len(keep)))
         if keep or stale:
             reload_later()
-        body = json.dumps({"ok": 1, "targets": len(keep), "errors": errors}).encode()
+        body = json.dumps({"ok": 1, "targets": len(keep), "errors": errors,
+                           "ssh_host": host, "ssh_port": 22, "ssh_user": tunnel_user()},
+                          separators=(",", ":")).encode()
         self._send(body, 200, {"Content-Type": "application/json"})
 
     # -- settings/events ---------------------------------------------------------------------------------------------
