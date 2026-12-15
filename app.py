@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS targets (
   slug TEXT NOT NULL UNIQUE,
   port INTEGER NOT NULL,
   note TEXT NOT NULL DEFAULT '',
+  upstream_host TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1,
   created TEXT NOT NULL
 );
@@ -90,6 +91,9 @@ def db():
 def init_db():
     with db() as c:
         c.executescript(SCHEMA)
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(targets)")]
+        if "upstream_host" not in cols:
+            c.execute("ALTER TABLE targets ADD COLUMN upstream_host TEXT NOT NULL DEFAULT ''")
 
 
 def setting(k, v=None):
@@ -127,6 +131,8 @@ SLUG_RE = re.compile(r"^[0-9]{1,5}$")
 
 
 def target_conf(t):
+    if not isinstance(t, dict):
+        t = dict(t)
     slug = t["slug"]
     port = t["port"]
     return """# edge-panel target %(slug)s -> 127.0.0.1:%(port)d (managed; do not edit)
@@ -135,10 +141,11 @@ location ^~ /%(slug)s/ {
     auth_request /_edge_auth;
     proxy_pass http://127.0.0.1:%(port)d/;
     proxy_http_version 1.1;
-    proxy_set_header Host              $host;
+    proxy_set_header Host              %(host)s;
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    %(origin)s
     proxy_set_header X-Forwarded-Prefix /%(slug)s;
     proxy_set_header Upgrade           $http_upgrade;
     proxy_set_header Connection        $connection_upgrade;
@@ -147,7 +154,9 @@ location ^~ /%(slug)s/ {
     proxy_send_timeout 3600s;
     proxy_redirect default;
 }
-""" % {"slug": slug, "port": port}
+""" % {"slug": slug, "port": port,
+       "host": (t.get("upstream_host") or "$host"),
+       "origin": (("proxy_set_header Origin http://%s;" % t["upstream_host"]) if t.get("upstream_host") else "")}
 
 
 def conf_path(slug):
@@ -606,7 +615,7 @@ class Handler(BaseHTTPRequestHandler):
                 '<p class=muted>保存后 nginx 会 -t 校验并 reload，失败会回滚。</p>'
                 '<p><button class=primary>保存</button> <a href="%s">返回</a></p></form></div>'
                 % ("编辑入口" if t else "添加入口", action, s["csrf"], v("name"), v("slug"),
-                   " readonly" if t else "", v("note"), BASE))
+                   " readonly" if t else "", v("note"), v("upstream_host"), BASE))
         self._send(page("入口", body, s, "", err))
 
     def target_new(self, method, flash, err):
@@ -651,8 +660,8 @@ class Handler(BaseHTTPRequestHandler):
             if errors:
                 return self.target_form(t, data, "; ".join(errors), s)
             with db() as c:
-                c.execute("UPDATE targets SET name=?,port=?,note=? WHERE id=?",
-                          (data["name"], data["port"], data["note"], tid))
+                c.execute("UPDATE targets SET name=?,port=?,note=?,upstream_host=? WHERE id=?",
+                          (data["name"], data["port"], data["note"], data["upstream_host"], tid))
                 t = c.execute("SELECT * FROM targets WHERE id=?", (tid,)).fetchone()
             ok, out = apply_target(t)
             if not ok:
@@ -684,7 +693,10 @@ class Handler(BaseHTTPRequestHandler):
             errors.append("端口必须是 1-65535")
             port = 0
         note = (form.get("note") or "").strip()[:200]
-        return {"name": name, "slug": slug, "port": port, "note": note}, errors
+        uh = (form.get("upstream_host") or "").strip()
+        if uh and not re.fullmatch(r"[A-Za-z0-9._:\-]{1,100}", uh):
+            errors.append("后端 Host 只能填 host 或 host:port")
+        return {"name": name, "slug": slug, "port": port, "note": note, "upstream_host": uh}, errors
 
     def target_delete(self, tid):
         s = self._need()
