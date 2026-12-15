@@ -769,7 +769,10 @@ class Handler(BaseHTTPRequestHandler):
         device = (str(data.get("device") or "mu300")).strip()[:40] or "mu300"
         with db() as c:
             rows = c.execute("SELECT * FROM targets ORDER BY id").fetchall()
-        fwd = [{"port": int(r["slug"]), "remote": int(r["port"]), "name": r["name"]} for r in rows]
+        # a forward spec is "remote:local:name" and the device splits it on spaces: only plain names go down
+        fwd = [{"port": int(r["slug"]), "remote": int(r["port"]),
+                "name": r["name"] if re.fullmatch(r"[A-Za-z0-9._-]{1,24}", r["name"] or "") else ""}
+               for r in rows]
         pubkey = (data.get("pubkey") or "").strip()
         if pubkey:
             write_device_key(device, pubkey, [x["remote"] for x in fwd])
