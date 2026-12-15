@@ -135,7 +135,7 @@ def target_conf(t):
         t = dict(t)
     slug = t["slug"]
     port = t["port"]
-    return """# edge-panel target %(slug)s -> 127.0.0.1:%(port)d (managed; do not edit)
+    conf = """# edge-panel target %(slug)s -> 127.0.0.1:%(port)d (managed; do not edit)
 location = /%(slug)s { return 301 /%(slug)s/; }
 location ^~ /%(slug)s/ {
     auth_request /_edge_auth;
@@ -157,6 +157,21 @@ location ^~ /%(slug)s/ {
 """ % {"slug": slug, "port": port,
        "host": (t.get("upstream_host") or "$host"),
        "origin": (("proxy_set_header Origin http://%s;" % t["upstream_host"]) if t.get("upstream_host") else "")}
+    if slug == "80":
+        # the OpenWrt panel (LuCI) loads assets and CGI from the site root, not from /80/
+        for prefix in ("/cgi-bin/", "/luci-static/", "/luci/", "/static/"):
+            conf += """
+location ^~ %(p)s {
+    auth_request /_edge_auth;
+    proxy_pass http://127.0.0.1:%(port)d;
+    proxy_http_version 1.1;
+    proxy_set_header Host %(host)s;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+""" % {"p": prefix, "port": port, "host": (t.get("upstream_host") or "$host")}
+    return conf
 
 
 def conf_path(slug):
