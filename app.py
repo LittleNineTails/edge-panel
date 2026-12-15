@@ -401,7 +401,7 @@ def drop_session(handler):
 
 
 def cookie_header(handler, tok):
-    attrs = "Path=%s; HttpOnly; SameSite=Lax" % BASE
+    attrs = "Path=/; HttpOnly; SameSite=Lax"
     if handler.headers.get("X-Forwarded-Proto") == "https":
         attrs += "; Secure"
     return {"Set-Cookie": "ep_session=%s; %s; Max-Age=28800" % (tok, attrs)}
