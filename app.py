@@ -159,8 +159,8 @@ location ^~ /%(slug)s/ {
        "host": (t.get("upstream_host") or "$host"),
        "origin": (("proxy_set_header Origin http://%s;" % t["upstream_host"]) if t.get("upstream_host") else ""),
        "redir": ("" if slug == "80" else
-                 'proxy_redirect ~^https?://[^/]+/(.*)$ /' + slug + '/$1;\n    '
-                 'proxy_redirect ~^/(.*)$ /' + slug + '/$1;')}
+                 'proxy_redirect ~^https?://[^/]+/(?!' + slug + '/)(.*)$ /' + slug + '/$1;\n    '
+                 'proxy_redirect ~^/(?!' + slug + '/)(.*)$ /' + slug + '/$1;')}
     if slug == "80":
         # the OpenWrt panel (LuCI) loads assets and CGI from the site root, not from /80/
         for prefix in ("/cgi-bin/", "/luci-static/", "/luci/", "/static/"):
