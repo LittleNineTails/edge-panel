@@ -611,11 +611,12 @@ class Handler(BaseHTTPRequestHandler):
                 '<div class=row><div><label>名字</label><input name=name value="%s" placeholder="DSH"></div>'
                 '<div><label>设备端口（URL 路径）</label><input name=slug value="%s" placeholder="3443"%s></div>'
                 '</div><input type=hidden name=port value="">'
+                '<label>后端 Host（可选，给后端看的 Host；后端只认自己的地址时填它）</label><input name=upstream_host value="%s">'
                 '<label>备注（可选）</label><input name=note value="%s">'
                 '<p class=muted>保存后 nginx 会 -t 校验并 reload，失败会回滚。</p>'
                 '<p><button class=primary>保存</button> <a href="%s">返回</a></p></form></div>'
                 % ("编辑入口" if t else "添加入口", action, s["csrf"], v("name"), v("slug"),
-                   " readonly" if t else "", v("note"), v("upstream_host"), BASE))
+                   " readonly" if t else "", v("upstream_host"), v("note"), BASE))
         self._send(page("入口", body, s, "", err))
 
     def target_new(self, method, flash, err):
