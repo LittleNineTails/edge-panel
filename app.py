@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS targets (
   created TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, ip TEXT, action TEXT, detail TEXT);
-CREATE TABLE IF NOT EXISTS sessions (tok TEXT PRIMARY KEY, csrf TEXT NOT NULL, exp INTEGER NOT NULL, ip TEXT);
+CREATE TABLE IF NOT EXISTS sessions (tok TEXT PRIMARY KEY, csrf TEXT NOT NULL, exp INTEGER NOT NULL, ip TEXT, agent TEXT NOT NULL DEFAULT '');
 """
 
 
@@ -93,6 +93,9 @@ def init_db():
     with db() as c:
         c.executescript(SCHEMA)
         cols = [r["name"] for r in c.execute("PRAGMA table_info(targets)")]
+        sc = [x["name"] for x in c.execute("PRAGMA table_info(sessions)")]
+        if sc and "agent" not in sc:
+            c.execute("ALTER TABLE sessions ADD COLUMN agent TEXT NOT NULL DEFAULT ''")
         if "upstream_host" not in cols:
             c.execute("ALTER TABLE targets ADD COLUMN upstream_host TEXT NOT NULL DEFAULT ''")
 
@@ -266,10 +269,10 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;bord
 def page(title, body, sess=None, flash="", err=""):
     nav = ""
     if sess:
-        nav = ('<a href="%s">服务</a><a href="%ssettings">登录密码</a><a href="%sevents">事件</a>'
+        nav = ('<a href="%s">服务</a><a href="%ssessions">浏览器</a><a href="%ssettings">登录密码</a><a href="%sevents">事件</a>'
                '<form method="post" action="%slogout" style="margin-left:auto">'
                '<input type="hidden" name="csrf" value="%s"><button>退出</button></form>'
-               % (BASE, BASE, BASE, BASE, sess["csrf"]))
+               % (BASE, BASE, BASE, BASE, BASE, sess["csrf"]))
     msg = ""
     if flash:
         msg += '<div class="flash">%s</div>' % html.escape(flash)
@@ -278,7 +281,7 @@ def page(title, body, sess=None, flash="", err=""):
     return ("<!doctype html><html lang=zh><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
             "<title>%s</title><style>%s</style></head><body>"
-            "<header><b>设备服务</b>%s</header><main>%s%s</main></body></html>"
+            "<header><b>设备门户</b>%s</header><main>%s%s</main></body></html>"
             % (html.escape(title), CSS, nav, msg, body)).encode()
 
 
@@ -297,7 +300,7 @@ def setup_page(token, err=""):
             '<h1>首次设置</h1><p class=sub>还没有登录密码，设置之后才能进入（至少 10 位）。</p>'
             '<form method="post" action="%ssetup">'
             '<input type=hidden name=token value="%s">'
-            '<label>新密码</label><input type=password name=password autofocus required minlength=10>'
+            '<label>新密码</label><input type=password name=password autofocus required minlength=8>'
             '<label>再输一次</label><input type=password name=confirm required minlength=10>'
             '<div style="margin-top:14px"><button class=primary>设置并进入</button></div></form>%s</div>'
             % (BASE, token, ('<div class="flash err">%s</div>' % html.escape(err)) if err else ""))
@@ -360,15 +363,15 @@ def setup_token():
     return setting("setup_token") or setting("setup_token", secrets.token_urlsafe(24))
 
 
-def new_session(ip, remember=False):
+def new_session(ip, remember=False, agent=""):
     tok = secrets.token_urlsafe(32)
     age = 30 * 24 * 3600 if remember else 8 * 3600
-    s = {"csrf": secrets.token_urlsafe(24), "exp": time.time() + age, "ip": ip}
+    s = {"csrf": secrets.token_urlsafe(24), "exp": time.time() + age, "ip": ip, "agent": agent[:160]}
     with SESSIONS_LOCK:
         SESSIONS[tok] = s
     with db() as c:
-        c.execute("INSERT OR REPLACE INTO sessions(tok,csrf,exp,ip) VALUES(?,?,?,?)",
-                  (tok, s["csrf"], int(s["exp"]), ip))
+        c.execute("INSERT OR REPLACE INTO sessions(tok,csrf,exp,ip,agent) VALUES(?,?,?,?,?)",
+                  (tok, s["csrf"], int(s["exp"]), ip, s["agent"]))
     return tok
 
 
@@ -507,6 +510,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.logout()
         if rel == "token/rotate" and method == "POST":
             return self.rotate_token()
+        if rel == "sessions":
+            return self.sessions_view(flash, err)
+        if rel == "sessions/revoke" and method == "POST":
+            return self.session_revoke()
         if rel == "settings":
             return self.settings(method, flash, err)
         if rel == "events":
@@ -546,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(0.3)
             return self._send(login_page("密码不正确"), 401)
         remember = form.get("remember") == "1"
-        tok = new_session(ip, remember)
+        tok = new_session(ip, remember, (self.headers.get("User-Agent") or "")[:160])
         event(ip, "login")
         self._send(b"", 303, {"Location": BASE, **cookie_header(self, tok, 30 * 24 * 3600 if remember else 8 * 3600)})
 
@@ -570,8 +577,8 @@ class Handler(BaseHTTPRequestHandler):
                 or not hmac.compare_digest(cookie, setup_token()):
             return self._send(setup_page(setup_token(), "页面已过期，请刷新后重试"), 400)
         pw, pw2 = form.get("password", ""), form.get("confirm", "")
-        if len(pw) < 10:
-            return self._send(setup_page(setup_token(), "密码至少 10 位"), 400)
+        if len(pw) < 8:
+            return self._send(setup_page(setup_token(), "密码至少 8 位"), 400)
         if pw != pw2:
             return self._send(setup_page(setup_token(), "两次输入不一致"), 400)
         setting("admin_hash", admin_hash(pw))
@@ -636,7 +643,7 @@ class Handler(BaseHTTPRequestHandler):
                       '<input type=hidden name=csrf value="%s">'
                       '<button>重置同步密钥</button></form></div></details>'
                       % (host, html.escape(sync_token()), BASE, s["csrf"]))
-        body = ('<h1>设备服务</h1><p class=sub>点一个按钮就进入对应的服务。每个入口都走同一个登录。</p>'
+        body = ('<h1>设备门户</h1><p class=sub>点一个按钮就进入对应的服务。每个入口都走同一个登录。</p>'
                 + grid + new_btn + sync_block)
         self._send(page("设备服务", body, s, flash, err))
 
@@ -822,6 +829,57 @@ class Handler(BaseHTTPRequestHandler):
         self._send(body, 200, {"Content-Type": "application/json"})
 
     # -- settings/events ---------------------------------------------------------------------------------------------
+    def sessions_view(self, flash, err):
+        s = self._need()
+        if not s:
+            return
+        import hashlib as _h
+        me = ""
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie") or "")
+        except Exception:
+            pass
+        m = jar.get("ep_session")
+        if m:
+            me = _h.sha256(m.value.encode()).hexdigest()[:16]
+        rows = []
+        with db() as c:
+            for r in c.execute("SELECT tok,exp,ip,agent FROM sessions WHERE exp>? ORDER BY exp DESC", (int(time.time()),)):
+                sid = _h.sha256(r["tok"].encode()).hexdigest()[:16]
+                cur = ' <span class="muted">（当前）</span>' if sid == me else ""
+                rows.append(
+                    "<tr><td class=mono>%s</td><td>%s%s</td><td>%s</td><td>%s</td><td>"
+                    "<form method=post action=\"%ssessions/revoke\"><input type=hidden name=csrf value=\"%s\">"
+                    "<input type=hidden name=id value=\"%s\"><button class=danger>移除</button></form></td></tr>"
+                    % (sid, html.escape(r["ip"] or ""), cur, html.escape(r["agent"] or ""),
+                       time.strftime("%Y-%m-%d %H:%M", time.localtime(r["exp"])), BASE, s["csrf"], sid))
+        body = ("<h1>记住的浏览器</h1><div class=card><p class=muted>勾选“记住此浏览器 30 天”登录的会列在这里；移除后该浏览器需要重新登录。</p>"
+                "<table><tr><th>会话</th><th>地址</th><th>浏览器</th><th>到期</th><th></th></tr>%s</table></div>"
+                % ("".join(rows) or "<tr><td colspan=5 class=muted>暂无</td></tr>"))
+        self._send(page("记住的浏览器", body, s, flash, err))
+
+    def session_revoke(self):
+        s = self._need()
+        if not s:
+            return
+        form = self._form()
+        if not self._csrf(s, form):
+            return self._send(b"bad csrf", 400)
+        import hashlib as _h
+        target = form.get("id", "")
+        with db() as c:
+            rows = c.execute("SELECT tok FROM sessions").fetchall()
+        for r in rows:
+            if _h.sha256(r["tok"].encode()).hexdigest()[:16] == target:
+                with db() as c:
+                    c.execute("DELETE FROM sessions WHERE tok=?", (r["tok"],))
+                with SESSIONS_LOCK:
+                    SESSIONS.pop(r["tok"], None)
+                break
+        event(self.client_address[0], "session-revoke", target)
+        self._redirect("sessions", flash="已移除")
+
     def settings(self, method, flash, err):
         s = self._need()
         if not s:
@@ -830,18 +888,15 @@ class Handler(BaseHTTPRequestHandler):
             form = self._form()
             if not self._csrf(s, form):
                 return self._send(b"bad csrf", 400)
-            if not admin_verify(form.get("current", ""), setting("admin_hash") or ""):
-                return self._redirect("settings", err="当前密码不正确")
             new = form.get("new", "")
-            if len(new) < 10:
-                return self._redirect("settings", err="新密码至少 10 位")
+            if len(new) < 8:
+                return self._redirect("settings", err="新密码至少 8 位")
             setting("admin_hash", admin_hash(new))
             event(self.client_address[0], "password")
             return self._redirect("settings", flash="密码已更新")
         body = ('<h1>登录密码</h1><div class=card><form method=post action="%ssettings">'
                 '<input type=hidden name=csrf value="%s">'
-                '<label>当前密码</label><input type=password name=current required>'
-                '<label>新密码（至少 10 位）</label><input type=password name=new required>'
+                '<label>新密码（至少 8 位）</label><input type=password name=new required minlength=8>'
                 '<p><button class=primary>保存</button></p></form></div>' % (BASE, s["csrf"]))
         self._send(page("登录密码", body, s, flash, err))
 
