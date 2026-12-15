@@ -235,8 +235,10 @@ button.primary{background:#2f6feb;border-color:#2f6feb;color:#fff}
 button.danger{color:#c0392b;border-color:#e0b4ae}
 .row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1;min-width:150px}
 .muted{opacity:.6;font-size:13px}.mono{font-family:ui-monospace,Menlo,monospace;font-size:13px}
-.flash{padding:10px 14px;border-radius:8px;margin-bottom:14px;background:#e8f5e9;border:1px solid #b7dfb9}
-.flash.err{background:#fdecea;border-color:#f5c2bd}
+.flash{padding:10px 14px;border-radius:8px;margin-bottom:14px;background:#e8f5e9;border:1px solid #b7dfb9;color:#1b4332}
+.flash.err{background:#fdecea;border-color:#f5c2bd;color:#8b1e1e}
+input::placeholder,textarea::placeholder{color:#7c838f;opacity:1}
+@media(prefers-color-scheme:dark){.flash{background:#1e3324;border-color:#2f5c3a;color:#c9f2d3}.flash.err{background:#3a211f;border-color:#6b2f29;color:#ffd6d0}input::placeholder,textarea::placeholder{color:#98a0aa}}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #eceef1}
 """
 
