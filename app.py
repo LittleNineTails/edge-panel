@@ -153,10 +153,14 @@ location ^~ /%(slug)s/ {
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
     proxy_redirect default;
+    %(redir)s
 }
 """ % {"slug": slug, "port": port,
        "host": (t.get("upstream_host") or "$host"),
-       "origin": (("proxy_set_header Origin http://%s;" % t["upstream_host"]) if t.get("upstream_host") else "")}
+       "origin": (("proxy_set_header Origin http://%s;" % t["upstream_host"]) if t.get("upstream_host") else ""),
+       "redir": ("" if slug == "80" else
+                 'proxy_redirect ~^https?://[^/]+/(.*)$ /' + slug + '/$1;\n    '
+                 'proxy_redirect ~^/(.*)$ /' + slug + '/$1;')}
     if slug == "80":
         # the OpenWrt panel (LuCI) loads assets and CGI from the site root, not from /80/
         for prefix in ("/cgi-bin/", "/luci-static/", "/luci/", "/static/"):
