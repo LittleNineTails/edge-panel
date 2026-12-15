@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS targets (
   created TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, ip TEXT, action TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS sessions (tok TEXT PRIMARY KEY, csrf TEXT NOT NULL, exp INTEGER NOT NULL, ip TEXT);
 """
 
 
@@ -285,6 +286,7 @@ def login_page(err=""):
     body = ('<div class="card" style="max-width:380px;margin:8vh auto">'
             '<h1>登录</h1><form method="post" action="%slogin">'
             '<label>密码</label><input type=password name=password autofocus required>'
+            '<label style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type=checkbox name=remember value=1 style="width:auto"> 记住此浏览器 30 天</label>'
             '<div style="margin-top:14px"><button class=primary>登录</button></div></form>%s</div>'
             % (BASE, ('<div class="flash err">%s</div>' % html.escape(err)) if err else ""))
     return page("登录", body)
@@ -358,10 +360,15 @@ def setup_token():
     return setting("setup_token") or setting("setup_token", secrets.token_urlsafe(24))
 
 
-def new_session(ip):
+def new_session(ip, remember=False):
     tok = secrets.token_urlsafe(32)
+    age = 30 * 24 * 3600 if remember else 8 * 3600
+    s = {"csrf": secrets.token_urlsafe(24), "exp": time.time() + age, "ip": ip}
     with SESSIONS_LOCK:
-        SESSIONS[tok] = {"csrf": secrets.token_urlsafe(24), "exp": time.time() + 8 * 3600, "ip": ip}
+        SESSIONS[tok] = s
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO sessions(tok,csrf,exp,ip) VALUES(?,?,?,?)",
+                  (tok, s["csrf"], int(s["exp"]), ip))
     return tok
 
 
@@ -379,10 +386,18 @@ def get_session(handler):
         return None
     with SESSIONS_LOCK:
         s = SESSIONS.get(m.value)
-        if not s or s["exp"] < time.time():
-            SESSIONS.pop(m.value, None)
-            return None
+        if s and s["exp"] >= time.time():
+            return s
+        SESSIONS.pop(m.value, None)
+    # maybe a remembered session from before a restart
+    with db() as c:
+        row = c.execute("SELECT csrf,exp,ip FROM sessions WHERE tok=?", (m.value,)).fetchone()
+    if row and row["exp"] >= time.time():
+        s = {"csrf": row["csrf"], "exp": row["exp"], "ip": row["ip"]}
+        with SESSIONS_LOCK:
+            SESSIONS[m.value] = s
         return s
+    return None
 
 
 def drop_session(handler):
@@ -398,13 +413,15 @@ def drop_session(handler):
     if m:
         with SESSIONS_LOCK:
             SESSIONS.pop(m.value, None)
+        with db() as c:
+            c.execute("DELETE FROM sessions WHERE tok=?", (m.value,))
 
 
-def cookie_header(handler, tok):
+def cookie_header(handler, tok, age=8 * 3600):
     attrs = "Path=/; HttpOnly; SameSite=Lax"
     if handler.headers.get("X-Forwarded-Proto") == "https":
         attrs += "; Secure"
-    return {"Set-Cookie": "ep_session=%s; %s; Max-Age=28800" % (tok, attrs)}
+    return {"Set-Cookie": "ep_session=%s; %s; Max-Age=%d" % (tok, attrs, int(age))}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -520,16 +537,18 @@ class Handler(BaseHTTPRequestHandler):
             if len(tries) >= 5:
                 return self._send(login_page("尝试过于频繁，请稍后再试"), 429)
             LOGIN_TRIES[ip] = tries
-        pw = self._form().get("password", "")
+        form = self._form()
+        pw = form.get("password", "")
         if not pw or not admin_verify(pw, setting("admin_hash") or ""):
             with LOGIN_LOCK:
                 LOGIN_TRIES.setdefault(ip, []).append(now)
             event(ip, "login-failed")
             time.sleep(0.3)
             return self._send(login_page("密码不正确"), 401)
-        tok = new_session(ip)
+        remember = form.get("remember") == "1"
+        tok = new_session(ip, remember)
         event(ip, "login")
-        self._send(b"", 303, {"Location": BASE, **cookie_header(self, tok)})
+        self._send(b"", 303, {"Location": BASE, **cookie_header(self, tok, 30 * 24 * 3600 if remember else 8 * 3600)})
 
     def setup_view(self, method):
         if not needs_setup():
