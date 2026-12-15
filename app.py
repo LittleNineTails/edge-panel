@@ -604,21 +604,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def target_form(self, t, data, err, s):
         d = data or {}
-        cur = t or {"name": "", "slug": "", "port": "", "note": ""}
-        v = lambda k: html.escape(str(d.get(k, cur[k] if k in cur else "")))
+        cur = t or {"name": "", "slug": "", "port": "", "note": "", "upstream_host": ""}
+        def v(k):
+            if k in d:
+                return html.escape(str(d[k]))
+            if t is not None and k in t.keys():
+                return html.escape(str(t[k]))
+            return ""
         action = "%st/%d/edit" % (BASE, t["id"]) if t else BASE + "new"
         body = ('<h1>%s</h1><p class=sub>名字是按钮上显示的；设备端口就是 MU300 上服务的端口，也是 URL 里的 /&lt;端口&gt;/。'
                 '服务器内部端口自动安排。</p>'
                 '<div class=card><form method=post action="%s"><input type=hidden name=csrf value="%s">'
                 '<div class=row><div><label>名字</label><input name=name value="%s" placeholder="例如 DSH"></div>'
-                '<div><label>设备端口（URL 路径）</label><input name=slug value="%s" placeholder="例如 3443"%s></div>'
+                '<div><label>设备端口（URL 路径）</label><input name=slug value="%s" placeholder="例如 3443"></div>'
                 '</div><input type=hidden name=port value="">'
                 '<label>后端 Host（可选，给后端看的 Host；后端只认自己的地址时填它）</label><input name=upstream_host value="%s">'
                 '<label>备注（可选）</label><input name=note value="%s">'
                 '<p class=muted>保存后 nginx 会 -t 校验并 reload，失败会回滚。</p>'
                 '<p><button class=primary>保存</button> <a href="%s">返回</a></p></form></div>'
                 % ("编辑入口" if t else "添加入口", action, s["csrf"], v("name"), v("slug"),
-                   " readonly" if t else "", v("upstream_host"), v("note"), BASE))
+                   v("upstream_host"), v("note"), BASE))
         self._send(page("入口", body, s, "", err))
 
     def target_new(self, method, flash, err):
@@ -662,10 +667,13 @@ class Handler(BaseHTTPRequestHandler):
             data, errors = self.parse_target(form, t)
             if errors:
                 return self.target_form(t, data, "; ".join(errors), s)
+            old_slug = t["slug"]
             with db() as c:
-                c.execute("UPDATE targets SET name=?,port=?,note=?,upstream_host=? WHERE id=?",
-                          (data["name"], data["port"], data["note"], data["upstream_host"], tid))
+                c.execute("UPDATE targets SET name=?,slug=?,port=?,note=?,upstream_host=? WHERE id=?",
+                          (data["name"], data["slug"], data["port"], data["note"], data["upstream_host"], tid))
                 t = c.execute("SELECT * FROM targets WHERE id=?", (tid,)).fetchone()
+            if old_slug != t["slug"]:
+                drop_target(old_slug)
             ok, out = apply_target(t)
             if not ok:
                 return self.target_form(t, data, "nginx 校验失败：" + out[:300], s)
@@ -679,15 +687,17 @@ class Handler(BaseHTTPRequestHandler):
         if not name or len(name) > 60:
             errors.append("名字必填（≤60）")
         slug = (form.get("slug") or "").strip().lower()
-        if old is None:
-            if not SLUG_RE.match(slug):
-                errors.append("设备端口必须是 1-65535 的数字")
-            else:
-                with db() as c:
-                    if c.execute("SELECT 1 FROM targets WHERE slug=?", (slug,)).fetchone():
-                        errors.append("这个设备端口已经有入口了")
+        if not SLUG_RE.match(slug) or not 1 <= int(slug) <= 65535:
+            errors.append("设备端口必须是 1-65535 的数字")
         else:
-            slug = old["slug"]
+            with db() as c:
+                q = "SELECT 1 FROM targets WHERE slug=?"
+                args = [slug]
+                if old is not None:
+                    q += " AND id<>?"
+                    args.append(old["id"])
+                if c.execute(q, args).fetchone():
+                    errors.append("这个设备端口已经有入口了")
         try:
             port = int(form.get("port") or ((10000 + int(slug)) if slug and (10000 + int(slug)) <= 65535 else slug) or 0)
             if not 1 <= port <= 65535:
