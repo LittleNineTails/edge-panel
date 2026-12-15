@@ -297,11 +297,11 @@ def login_page(err=""):
 
 def setup_page(token, err=""):
     body = ('<div class="card" style="max-width:420px;margin:8vh auto">'
-            '<h1>首次设置</h1><p class=sub>还没有登录密码，设置之后才能进入（至少 10 位）。</p>'
+            '<h1>首次设置</h1><p class=sub>还没有登录密码，设置之后才能进入（至少 8 位）。</p>'
             '<form method="post" action="%ssetup">'
             '<input type=hidden name=token value="%s">'
             '<label>新密码</label><input type=password name=password autofocus required minlength=8>'
-            '<label>再输一次</label><input type=password name=confirm required minlength=10>'
+            '<label>再输一次</label><input type=password name=confirm required minlength=8>'
             '<div style="margin-top:14px"><button class=primary>设置并进入</button></div></form>%s</div>'
             % (BASE, token, ('<div class="flash err">%s</div>' % html.escape(err)) if err else ""))
     return page("首次设置", body)
