@@ -263,16 +263,34 @@ button.danger{color:#c0392b;border-color:#e0b4ae}
 input::placeholder,textarea::placeholder{color:#7c838f;opacity:1}
 @media(prefers-color-scheme:dark){.flash{background:#1e3324;border-color:#2f5c3a;color:#c9f2d3}.flash.err{background:#3a211f;border-color:#6b2f29;color:#ffd6d0}input::placeholder,textarea::placeholder{color:#98a0aa}}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #eceef1}
+header b{white-space:nowrap;flex:0 0 auto}header nav a{white-space:nowrap}
+.ua{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:640px){
+ header{padding:0 12px;gap:12px;height:auto;min-height:50px;flex-wrap:wrap}
+ header b{font-size:15px}
+ header nav{display:flex;gap:12px;overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+ header nav::-webkit-scrollbar{display:none}
+ header>form{margin-left:auto!important}
+ header a{font-size:14px}
+ main{padding:14px}
+ h1{font-size:19px}
+ .card{padding:14px;border-radius:10px}
+ .row>*{min-width:100%}
+ th,td{padding:6px 4px;font-size:13px}
+ .col-session{display:none}
+ .ua{max-width:120px}
+ .tile{padding:14px}
+}
 """
 
 
 def page(title, body, sess=None, flash="", err=""):
     nav = ""
     if sess:
-        nav = ('<a href="%s">服务</a><a href="%ssessions">浏览器</a><a href="%ssettings">登录密码</a><a href="%sevents">事件</a>'
+        nav = ('<nav><a href="%s">服务</a><a href="%ssettings">登录密码</a><a href="%sevents">事件</a></nav>'
                '<form method="post" action="%slogout" style="margin-left:auto">'
                '<input type="hidden" name="csrf" value="%s"><button>退出</button></form>'
-               % (BASE, BASE, BASE, BASE, BASE, sess["csrf"]))
+               % (BASE, BASE, BASE, BASE, sess["csrf"]))
     msg = ""
     if flash:
         msg += '<div class="flash">%s</div>' % html.escape(flash)
@@ -829,10 +847,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(body, 200, {"Content-Type": "application/json"})
 
     # -- settings/events ---------------------------------------------------------------------------------------------
-    def sessions_view(self, flash, err):
-        s = self._need()
-        if not s:
-            return
+    def _browser_table(self, s):
         import hashlib as _h
         me = ""
         jar = http.cookies.SimpleCookie()
@@ -849,15 +864,18 @@ class Handler(BaseHTTPRequestHandler):
                 sid = _h.sha256(r["tok"].encode()).hexdigest()[:16]
                 cur = ' <span class="muted">（当前）</span>' if sid == me else ""
                 rows.append(
-                    "<tr><td class=mono>%s</td><td>%s%s</td><td>%s</td><td>%s</td><td>"
+                    "<tr><td>%s%s</td><td class=ua title=\"%s\">%s</td><td>%s</td><td>"
                     "<form method=post action=\"%ssessions/revoke\"><input type=hidden name=csrf value=\"%s\">"
                     "<input type=hidden name=id value=\"%s\"><button class=danger>移除</button></form></td></tr>"
-                    % (sid, html.escape(r["ip"] or ""), cur, html.escape(r["agent"] or ""),
-                       time.strftime("%Y-%m-%d %H:%M", time.localtime(r["exp"])), BASE, s["csrf"], sid))
-        body = ("<h1>记住的浏览器</h1><div class=card><p class=muted>勾选“记住此浏览器 30 天”登录的会列在这里；移除后该浏览器需要重新登录。</p>"
-                "<table><tr><th>会话</th><th>地址</th><th>浏览器</th><th>到期</th><th></th></tr>%s</table></div>"
-                % ("".join(rows) or "<tr><td colspan=5 class=muted>暂无</td></tr>"))
-        self._send(page("记住的浏览器", body, s, flash, err))
+                    % (html.escape(r["ip"] or ""), cur, html.escape(r["agent"] or ""), html.escape(r["agent"] or ""),
+                       time.strftime("%m-%d %H:%M", time.localtime(r["exp"])), BASE, s["csrf"], sid))
+        return ("<p class=muted>勾选“记住此浏览器 30 天”登录的会列在这里；移除后该浏览器需要重新登录。</p>"
+                "<table><tr><th>地址</th><th>浏览器</th><th>到期</th><th></th></tr>%s</table>"
+                % ("".join(rows) or "<tr><td colspan=4 class=muted>暂无</td></tr>"))
+
+    def sessions_view(self, flash, err):
+        # browsers are managed on the password page now
+        self._redirect("settings", flash=flash or "浏览器管理已合并到本页")
 
     def session_revoke(self):
         s = self._need()
@@ -897,7 +915,8 @@ class Handler(BaseHTTPRequestHandler):
         body = ('<h1>登录密码</h1><div class=card><form method=post action="%ssettings">'
                 '<input type=hidden name=csrf value="%s">'
                 '<label>新密码（至少 8 位）</label><input type=password name=new required minlength=8>'
-                '<p><button class=primary>保存</button></p></form></div>' % (BASE, s["csrf"]))
+                '<p><button class=primary>保存</button></p></form></div>'
+                '<h2>记住的浏览器</h2><div class=card>' % (BASE, s["csrf"])) + self._browser_table(s) + '</div>' 
         self._send(page("登录密码", body, s, flash, err))
 
     def events(self, flash, err):
