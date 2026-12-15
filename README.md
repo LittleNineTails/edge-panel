@@ -6,9 +6,9 @@
 
 | 端 | 仓库 | 负责 |
 |---|---|---|
-| 设备隧道 | `mu300-tunnel` | 设备主动建立 SSH 反向隧道；从门户拉取端口列表并保持隧道运行 |
-| 设备 DSH 集成 | `u30air-dsh-luci` | 在设备上代理 DSH（登录、Host/Origin 校验、前缀、回环端口）；提供 LuCI 设置页 |
-| 服务器门户 | `edge-panel` | 唯一的公网入口（9443）：门户登录、入口管理、nginx 反向代理、设备同步接口 |
+| 设备隧道 | [mu300-tunnel](https://github.com/LittleNineTails/mu300-tunnel) | 设备主动建立 SSH 反向隧道；从门户拉取端口列表并保持隧道运行 |
+| 设备 DSH 集成 | [u30air-dsh-luci](https://github.com/LittleNineTails/u30air-dsh-luci) | 在设备上代理 DSH（登录、Host/Origin 校验、前缀、回环端口）；提供 LuCI 设置页 |
+| 服务器门户 | [edge-panel](https://github.com/LittleNineTails/edge-panel) | 唯一的公网入口（9443）：门户登录、入口管理、nginx 反向代理、设备同步接口 |
 
 ```
 浏览器 ──► https://<服务器>:9443/            edge-panel（门户登录）
