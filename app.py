@@ -29,6 +29,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ARGS = None
@@ -96,6 +97,8 @@ def init_db():
         sc = [x["name"] for x in c.execute("PRAGMA table_info(sessions)")]
         if sc and "agent" not in sc:
             c.execute("ALTER TABLE sessions ADD COLUMN agent TEXT NOT NULL DEFAULT ''")
+        if "hidden" not in cols:
+            c.execute("ALTER TABLE targets ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
         if "upstream_host" not in cols:
             c.execute("ALTER TABLE targets ADD COLUMN upstream_host TEXT NOT NULL DEFAULT ''")
 
@@ -233,22 +236,37 @@ def reload_later(delay=0.6):
     threading.Thread(target=_later, daemon=True).start()
 
 
-SYNC_KEY = "/root/.ssh/u30-sync"
-SYNC_SSH_PORT = 10022
-
-
 def trigger_device_sync():
-    """Ask the device to sync now through the tunnel's SSH forward (best effort, never blocks the UI)."""
+    """Ask the device to sync now through the always-tunnelled control endpoint (best effort)."""
     def _run():
         try:
-            subprocess.run(["ssh", "-i", SYNC_KEY, "-p", str(SYNC_SSH_PORT),
-                            "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-                            "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=4",
-                            "-o", "IdentitiesOnly=yes", "root@127.0.0.1"],
-                           capture_output=True, timeout=12)
+            with db() as c:
+                row = c.execute("SELECT port FROM targets WHERE name='control' OR slug='13401' LIMIT 1").fetchone()
+            if not row:
+                return
+            urllib.request.urlopen("http://127.0.0.1:%d/sync" % int(row["port"]), timeout=3).read()
         except Exception:
             pass
     threading.Thread(target=_run, daemon=True).start()
+
+
+def set_ssh_entry(on):
+    with db() as c:
+        row = c.execute("SELECT * FROM targets WHERE slug='22' LIMIT 1").fetchone()
+        if on and not row:
+            c.execute("INSERT INTO targets(name,slug,port,note,upstream_host,enabled,hidden,created) VALUES(?,?,?,?,?,?,?,datetime('now'))",
+                      ("ssh", "22", 10022, "", "127.0.0.1:22", 1, 0))
+            row = c.execute("SELECT * FROM targets WHERE slug='22' LIMIT 1").fetchone()
+        elif not on and row:
+            c.execute("DELETE FROM targets WHERE slug='22'")
+            row = None
+    if on and row:
+        ok, out = apply_target(dict(row))
+        if not ok:
+            return False, out
+    elif not on:
+        drop_target("22")
+    return True, ""
 
 
 # ---- pages -----------------------------------------------------------------------------------------------------------
@@ -653,9 +671,8 @@ class Handler(BaseHTTPRequestHandler):
         with db() as c:
             targets = c.execute("SELECT * FROM targets ORDER BY id").fetchall()
         tiles = []
-        show_ssh = setting("show_ssh") == "1"
         for t in targets:
-            if str(t["slug"]) == "22" and not show_ssh:
+            if t["hidden"]:
                 continue
             url = "%s%s/" % (BASE, t["slug"])
             state = "" if t["enabled"] else '<span class="muted">（已停用）</span>'
@@ -943,18 +960,17 @@ class Handler(BaseHTTPRequestHandler):
                 event(self.client_address[0], "password")
                 return self._redirect("settings", flash="密码已更新")
             if kind == "ssh":
-                show_ssh = form.get("show_ssh") == "1"
-                setting("show_ssh", "1" if show_ssh else "0")
-                with db() as c:
-                    t = c.execute("SELECT * FROM targets WHERE port=22 OR slug='22' ORDER BY id LIMIT 1").fetchone()
-                if t:
-                    ok, out = apply_target(dict(t)) if show_ssh else drop_target(t["slug"])
-                    if not ok:
-                        return self._redirect("settings", err="nginx 校验失败：" + out[:200])
-                event(self.client_address[0], "display-options", "show_ssh=%d" % (1 if show_ssh else 0))
-                return self._redirect("settings", flash="入口显示已保存")
+                on = form.get("ssh_on") == "1"
+                ok, out = set_ssh_entry(on)
+                if not ok:
+                    return self._redirect("settings", err="nginx 校验失败：" + out[:200])
+                setting("ssh_on", "1" if on else "0")
+                event(self.client_address[0], "ssh-entry", "on" if on else "off")
+                trigger_device_sync()
+                return self._redirect("settings", flash="SSH 入口已" + ("开启" if on else "关闭"))
             return self._redirect("settings", err="未知操作")
-        show_ssh = setting("show_ssh") == "1"
+        with db() as c:
+            ssh_on = bool(c.execute("SELECT 1 FROM targets WHERE slug='22' LIMIT 1").fetchone())
         body = ('<h1>设置</h1>'
                 '<h2>登录密码</h2><div class=card><form method=post action="%ssettings">'
                 '<input type=hidden name=csrf value="%s"><input type=hidden name=form value=password>'
@@ -962,11 +978,11 @@ class Handler(BaseHTTPRequestHandler):
                 '<p><button class=primary>保存密码</button></p></form></div>'
                 '<h2>SSH 入口</h2><div class=card><form method=post action="%ssettings">'
                 '<input type=hidden name=csrf value="%s"><input type=hidden name=form value=ssh>'
-                '<label style="display:flex;align-items:center;gap:8px;opacity:1"><input type=checkbox name=show_ssh value=1 style="width:auto"%s> 门户里显示 SSH 入口（/22/）</label>'
-                '<p class=muted style="margin:6px 0 0">SSH 不是网页服务，默认隐藏；隧道转发始终保留，SSH 仍可通过服务器的 10022 端口连接。</p>'
+                '<label style="display:flex;align-items:center;gap:8px;opacity:1"><input type=checkbox name=ssh_on value=1 style="width:auto"%s> 开启 SSH 入口</label>'
+                '<p class=muted style="margin:6px 0 0">开启后隧道会转发 22 端口（服务器 127.0.0.1:10022），关闭则移除该转发并关闭 /22/ 页面。</p>'
                 '<p><button>保存开关</button></p></form></div>'
                 '<h2>记住的浏览器</h2><div class=card>%s</div>'
-                % (BASE, s["csrf"], BASE, s["csrf"], ' checked' if show_ssh else '', self._browser_table(s)))
+                % (BASE, s["csrf"], BASE, s["csrf"], ' checked' if ssh_on else '', self._browser_table(s)))
         self._send(page("设置", body, s, flash, err))
 
     def events(self, flash, err):
