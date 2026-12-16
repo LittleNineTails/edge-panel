@@ -233,6 +233,24 @@ def reload_later(delay=0.6):
     threading.Thread(target=_later, daemon=True).start()
 
 
+SYNC_KEY = "/root/.ssh/u30-sync"
+SYNC_SSH_PORT = 10022
+
+
+def trigger_device_sync():
+    """Ask the device to sync now through the tunnel's SSH forward (best effort, never blocks the UI)."""
+    def _run():
+        try:
+            subprocess.run(["ssh", "-i", SYNC_KEY, "-p", str(SYNC_SSH_PORT),
+                            "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                            "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=4",
+                            "-o", "IdentitiesOnly=yes", "root@127.0.0.1"],
+                           capture_output=True, timeout=12)
+        except Exception:
+            pass
+    threading.Thread(target=_run, daemon=True).start()
+
+
 # ---- pages -----------------------------------------------------------------------------------------------------------
 CSS = """
 :root{color-scheme:light dark}
@@ -720,6 +738,7 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute("DELETE FROM targets WHERE id=?", (tid,))
                 return self.target_form(None, data, "nginx 校验失败：" + out[:300], s)
             event(self.client_address[0], "target-add", data["slug"])
+            trigger_device_sync()
             return self._redirect("", flash="已添加")
         return self.target_form(None, {}, "", s)
 
@@ -749,6 +768,7 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 return self.target_form(t, data, "nginx 校验失败：" + out[:300], s)
             event(self.client_address[0], "target-edit", t["slug"])
+            trigger_device_sync()
             return self._redirect("", flash="已保存")
         return self.target_form(t, {}, "", s)
 
@@ -798,6 +818,7 @@ class Handler(BaseHTTPRequestHandler):
         with db() as c:
             c.execute("DELETE FROM targets WHERE id=?", (tid,))
         event(self.client_address[0], "target-delete", t["slug"])
+        trigger_device_sync()
         self._redirect("", flash="已删除")
 
     def target_toggle(self, tid):
