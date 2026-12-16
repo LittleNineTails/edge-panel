@@ -848,7 +848,6 @@ class Handler(BaseHTTPRequestHandler):
         if pubkey:
             write_device_key(device, pubkey, [x["remote"] for x in fwd])
         host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(":")[0]
-        event(self.client_address[0], "sync", "%s: %d ports" % (device, len(fwd)))
         body = json.dumps({"ok": 1, "targets": len(fwd),
                            "ssh_host": host, "ssh_port": 22, "ssh_user": tunnel_user(), "forwards": fwd},
                           separators=(",", ":")).encode()
