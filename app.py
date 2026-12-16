@@ -310,7 +310,7 @@ header>form button{white-space:nowrap}
 def page(title, body, sess=None, flash="", err=""):
     nav = ""
     if sess:
-        nav = ('<nav><a href="%s">服务</a><a href="%ssettings">登录密码</a><a href="%sevents">事件</a></nav>'
+        nav = ('<nav><a href="%s">服务</a><a href="%ssettings">设置</a><a href="%sevents">事件</a></nav>'
                '<form method="post" action="%slogout" style="margin-left:auto">'
                '<input type="hidden" name="csrf" value="%s"><button>退出</button></form>'
                % (BASE, BASE, BASE, BASE, sess["csrf"]))
@@ -934,31 +934,40 @@ class Handler(BaseHTTPRequestHandler):
             form = self._form()
             if not self._csrf(s, form):
                 return self._send(b"bad csrf", 400)
-            show_ssh = form.get("show_ssh") == "1"
-            new = form.get("new", "")
-            if new and len(new) < 8:
-                return self._redirect("settings", err="新密码至少 8 位")
-            if new:
+            kind = form.get("form", "")
+            if kind == "password":
+                new = form.get("new", "")
+                if len(new) < 8:
+                    return self._redirect("settings", err="新密码至少 8 位")
                 setting("admin_hash", admin_hash(new))
                 event(self.client_address[0], "password")
-            setting("show_ssh", "1" if show_ssh else "0")
-            with db() as c:
-                t = c.execute("SELECT * FROM targets WHERE port=22 OR slug='22' ORDER BY id LIMIT 1").fetchone()
-            if t:
-                ok, out = apply_target(dict(t)) if show_ssh else drop_target(t["slug"])
-                if not ok:
-                    return self._redirect("settings", err="nginx 校验失败：" + out[:200])
-            event(self.client_address[0], "display-options", "show_ssh=%d" % (1 if show_ssh else 0))
-            return self._redirect("settings", flash="已保存" + ("，密码已更新" if new else ""))
-        body = ('<h1>登录密码</h1><div class=card><form method=post action="%ssettings">'
-                '<input type=hidden name=csrf value="%s">'
-                '<label>新密码（至少 8 位，留空不改）</label><input type=password name=new minlength=8>'
-                '<h2 style="margin-top:18px">入口显示</h2>'
-                '<label style="display:flex;align-items:center;gap:8px;opacity:1"><input type=checkbox name=show_ssh value=1 style="width:auto"%s> 显示 SSH 入口（/22/）</label>'
-                '<p class=muted style="margin:6px 0 0">SSH 不是网页服务，默认隐藏；隧道转发仍保留，SSH 仍可通过服务器的 10022 端口连接。</p>'
-                '<p><button class=primary>保存</button></p></form></div>'
-                '<h2>记住的浏览器</h2><div class=card>' % (BASE, s["csrf"], ' checked' if setting("show_ssh") == "1" else '')) + self._browser_table(s) + '</div>' 
-        self._send(page("登录密码", body, s, flash, err))
+                return self._redirect("settings", flash="密码已更新")
+            if kind == "ssh":
+                show_ssh = form.get("show_ssh") == "1"
+                setting("show_ssh", "1" if show_ssh else "0")
+                with db() as c:
+                    t = c.execute("SELECT * FROM targets WHERE port=22 OR slug='22' ORDER BY id LIMIT 1").fetchone()
+                if t:
+                    ok, out = apply_target(dict(t)) if show_ssh else drop_target(t["slug"])
+                    if not ok:
+                        return self._redirect("settings", err="nginx 校验失败：" + out[:200])
+                event(self.client_address[0], "display-options", "show_ssh=%d" % (1 if show_ssh else 0))
+                return self._redirect("settings", flash="入口显示已保存")
+            return self._redirect("settings", err="未知操作")
+        show_ssh = setting("show_ssh") == "1"
+        body = ('<h1>设置</h1>'
+                '<h2>登录密码</h2><div class=card><form method=post action="%ssettings">'
+                '<input type=hidden name=csrf value="%s"><input type=hidden name=form value=password>'
+                '<label>新密码（至少 8 位）</label><input type=password name=new minlength=8 required>'
+                '<p><button class=primary>保存密码</button></p></form></div>'
+                '<h2>SSH 入口</h2><div class=card><form method=post action="%ssettings">'
+                '<input type=hidden name=csrf value="%s"><input type=hidden name=form value=ssh>'
+                '<label style="display:flex;align-items:center;gap:8px;opacity:1"><input type=checkbox name=show_ssh value=1 style="width:auto"%s> 门户里显示 SSH 入口（/22/）</label>'
+                '<p class=muted style="margin:6px 0 0">SSH 不是网页服务，默认隐藏；隧道转发始终保留，SSH 仍可通过服务器的 10022 端口连接。</p>'
+                '<p><button>保存开关</button></p></form></div>'
+                '<h2>记住的浏览器</h2><div class=card>%s</div>'
+                % (BASE, s["csrf"], BASE, s["csrf"], ' checked' if show_ssh else '', self._browser_table(s)))
+        self._send(page("设置", body, s, flash, err))
 
     def events(self, flash, err):
         s = self._need()
