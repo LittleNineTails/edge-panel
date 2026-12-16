@@ -251,21 +251,17 @@ def trigger_device_sync():
 
 
 def set_ssh_entry(on):
+    """The SSH forward is controlled here, never shown as a portal card; it is a hidden target."""
     with db() as c:
         row = c.execute("SELECT * FROM targets WHERE slug='22' LIMIT 1").fetchone()
         if on and not row:
             c.execute("INSERT INTO targets(name,slug,port,note,upstream_host,enabled,hidden,created) VALUES(?,?,?,?,?,?,?,datetime('now'))",
-                      ("ssh", "22", 10022, "", "127.0.0.1:22", 1, 0))
-            row = c.execute("SELECT * FROM targets WHERE slug='22' LIMIT 1").fetchone()
+                      ("ssh", "22", 10022, "", "127.0.0.1:22", 1, 1))
+        elif on and row:
+            c.execute("UPDATE targets SET hidden=1, enabled=1, port=10022, upstream_host='127.0.0.1:22' WHERE slug='22'")
         elif not on and row:
             c.execute("DELETE FROM targets WHERE slug='22'")
-            row = None
-    if on and row:
-        ok, out = apply_target(dict(row))
-        if not ok:
-            return False, out
-    elif not on:
-        drop_target("22")
+    drop_target("22")
     return True, ""
 
 
