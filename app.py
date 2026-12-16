@@ -263,12 +263,17 @@ button.danger{color:#c0392b;border-color:#e0b4ae}
 input::placeholder,textarea::placeholder{color:#7c838f;opacity:1}
 @media(prefers-color-scheme:dark){.flash{background:#1e3324;border-color:#2f5c3a;color:#c9f2d3}.flash.err{background:#3a211f;border-color:#6b2f29;color:#ffd6d0}input::placeholder,textarea::placeholder{color:#98a0aa}}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #eceef1}
-header b{white-space:nowrap;flex:0 0 auto}header nav a{white-space:nowrap}
+header b{white-space:nowrap;flex:0 0 auto}
+header nav{display:flex;align-items:center;gap:18px;flex:1 1 auto;min-width:0;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+header nav::-webkit-scrollbar{display:none}
+header nav a{white-space:nowrap;flex:0 0 auto}
+header>form{display:flex;margin-left:auto;flex:0 0 auto}
+header>form button{white-space:nowrap}
 .ua{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:640px){
  header{padding:0 12px;gap:12px;height:auto;min-height:50px;flex-wrap:wrap}
  header b{font-size:15px}
- header nav{display:flex;gap:12px;overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+ header nav{gap:14px;max-width:100%;-webkit-overflow-scrolling:touch}
  header nav::-webkit-scrollbar{display:none}
  header>form{margin-left:auto!important}
  header a{font-size:14px}
